@@ -1,18 +1,18 @@
 {
   "name": "xenmcp-docker-agent",
-  "version": "1.0.2",
-  "description": "Read-only MCP server for the containers on one Docker host: list, inspect, logs, stats and events. Nothing that starts, stops, removes or execs.",
+  "version": "1.1.0",
+  "description": "MCP server for the containers on one Docker host: list, inspect, logs, stats, events and disk use. Read-only, unless you allow freeing disk space. Nothing that starts, stops or execs.",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs",
-    "e2e": "node test/e2e.mjs"
+    "e2e": "node test/e2e.mjs && node test/cleanup.e2e.mjs"
   },
   "dependencies": {
-    "@hono/node-server": "2.1.5",
+    "@hono/node-server": "2.1.6",
     "@modelcontextprotocol/server": "2.4.0",
-    "hono": "4.13.13",
+    "hono": "4.13.28",
     "zod": "4.6.7"
   },
   "devDependencies": {

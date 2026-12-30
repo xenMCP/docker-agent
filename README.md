@@ -1,8 +1,8 @@
 # XenMCP Docker agent
 
-A small, **read-only** MCP server for the containers on one Docker host. Run it next to your containers, put it behind your reverse proxy, and connect it to Claude, Cursor or VS Code through [XenMCP](https://xenmcp.com): every person signs in on their own (OAuth), access can be revoked at any time, and every call is in the journal.
+A small MCP server for the containers on one Docker host, **read-only** unless you allow it to free disk space. Run it next to your containers, put it behind your reverse proxy, and connect it to Claude, Cursor or VS Code through [XenMCP](https://xenmcp.com): every person signs in on their own (OAuth), access can be revoked at any time, and every call is in the journal.
 
-It can **see**, never **change**:
+As installed it can **see**, never **change**:
 
 | Tool | What it does |
 | --- | --- |
@@ -12,8 +12,27 @@ It can **see**, never **change**:
 | `container_logs` | Last lines, a time window (`since` / `until`: `15m`, `6h`, `2d` or an ISO time), stdout or stderr only, text or regex search; at most 500 lines per call |
 | `container_stats` | CPU, memory, network, processes right now |
 | `recent_events` | start, stop, die (with exit code), kill, OOM, restart, health status — up to 7 days |
+| `disk_usage` | Free disk space and what takes it: images (which ones no container uses), build cache, stopped containers, volumes |
 
-There is no tool that starts, stops, restarts, removes, execs, builds or pulls. The agent sends Docker only a short list of `GET` requests ([`lib.mjs`](lib.mjs), `allowedPath`) and refuses everything else before it leaves the process.
+There is no tool that starts, stops, restarts, execs, builds or pulls, and none that runs a command. The agent sends Docker only a short list of requests ([`lib.mjs`](lib.mjs), `allowedRequest`) and refuses everything else before it leaves the process.
+
+## Freeing disk space (off by default)
+
+Start the agent with `-e XENMCP_CLEANUP=true` and it gets three more tools:
+
+| Tool | What it does |
+| --- | --- |
+| `plan_cleanup` | Lists exactly what would go and how much space that frees, and gives a code. Removes nothing. |
+| `clean_up` | Removes what was listed under that code. The code works once, for 15 minutes. |
+| `clean_up_status` | How the running or last cleanup went; a long one goes on in the background. |
+
+What it can remove: **build cache** not used for the number of days you choose, **images without a name** left over from builds, and **images you name one by one** (exact name and tag, no wildcards).
+
+What it never removes: volumes, containers, networks, and any image a container uses, a stopped or hidden one included. Every image is checked again right before it goes, and Docker is never asked to force. There is no "all unused images" on purpose: an unused image may belong to a service that creates its container on demand, or be the one you roll back to.
+
+- The cleanup concerns the **whole host**: build cache and images belong to all projects on it. So with `XENMCP_CONTAINERS` it stays off, and `disk_usage` shows only totals.
+- The AI client is told to show you the list and wait for your yes, and `clean_up` is marked as destructive so that clients ask before the call. That is the client's part: the agent cannot see who said yes. Whoever may use the server can clean up.
+- What was removed is in the agent's own log (`docker logs xenmcp-docker-agent`).
 
 ## Install
 
@@ -27,7 +46,7 @@ docker run -d --name xenmcp-docker-agent --restart unless-stopped \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e XENMCP_AGENT_KEY=<the key from the panel> \
   -p 127.0.0.1:8090:8080 \
-  ghcr.io/xenmcp/docker-agent:1.0
+  ghcr.io/xenmcp/docker-agent:1.1
 ```
 
 3. Make it reachable over HTTPS through your reverse proxy (below), e.g. `https://docker-agent.example.com/mcp`.
@@ -38,7 +57,7 @@ Or with Docker Compose:
 ```yaml
 services:
   xenmcp-docker-agent:
-    image: ghcr.io/xenmcp/docker-agent:1.0
+    image: ghcr.io/xenmcp/docker-agent:1.1
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -109,13 +128,13 @@ Started with `--stdio`, the agent talks MCP over stdin/stdout instead of HTTP: n
       "args": ["run", "-i", "--rm", "--no-healthcheck", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                "--group-add", "<stat -c %g /var/run/docker.sock>",
                "-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
-               "ghcr.io/xenmcp/docker-agent:1.0", "node", "server.mjs", "--stdio"]
+               "ghcr.io/xenmcp/docker-agent:1.1", "node", "server.mjs", "--stdio"]
     }
   }
 }
 ```
 
-Or from a checkout: `node server.mjs --stdio`. The same six read-only tools; `XENMCP_CONTAINERS` and the `xenmcp.hide` label apply.
+Or from a checkout: `node server.mjs --stdio`. The same tools; `XENMCP_CONTAINERS`, `XENMCP_CLEANUP` and the `xenmcp.hide` label apply.
 
 It is listed in the official MCP Registry as `com.xenmcp/docker-agent` (`server.json` in this repository).
 
@@ -126,10 +145,19 @@ It is listed in the official MCP Registry as `com.xenmcp/docker-agent` (`server.
 | `XENMCP_AGENT_KEY` | — | Required over HTTP, at least 32 characters; XenMCP sends it as `Authorization: Bearer`. Not used with `--stdio`. |
 | `XENMCP_ALLOW_IPS` | `46.225.57.217` | Who may call, comma-separated, CIDR allowed. Behind a proxy on a private address the last `X-Forwarded-For` entry counts. |
 | `XENMCP_CONTAINERS` | all | Only these containers, comma-separated, `*` as wildcard (e.g. `shop-*,nginx`). |
+| `XENMCP_CLEANUP` | off | `true` allows removing old build cache and unused images ([above](#freeing-disk-space-off-by-default)). Ignored together with `XENMCP_CONTAINERS`. |
 | `XENMCP_MAX_SCAN_MB` | `200` | How much log one search or stream filter reads at most. |
 | `PORT` | `8080` | |
 
-Hide single containers with the label `xenmcp.hide=true`: they are left out of every answer.
+Hide single containers with the label `xenmcp.hide=true`: they are left out of every answer. Their images count as used, so `disk_usage` does not name them.
+
+## Update
+
+Pull the new image, remove the agent's container and run the install command again with the same key. The connection in the panel stays as it is.
+
+```bash
+docker pull ghcr.io/xenmcp/docker-agent:1.1 && docker rm -f xenmcp-docker-agent
+```
 
 ## Good to know
 
@@ -142,7 +170,7 @@ Hide single containers with the label `xenmcp.hide=true`: they are left out of e
 ```bash
 npm ci
 npm test        # unit tests and stdio (no Docker needed)
-npm run e2e     # against your local Docker (starts and removes three busybox containers)
+npm run e2e     # against your local Docker (starts and removes its own busybox containers and images)
 ```
 
 ## Questions and feedback

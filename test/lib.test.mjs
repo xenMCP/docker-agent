@@ -1,16 +1,30 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedPath, callerIp, ipIn, logLines, summarizeInspect, summarizeStats, toUnix, visible } from '../lib.mjs';
+import { allowedRequest, callerIp, ipIn, logLines, summarizeInspect, summarizeStats, toUnix, visible } from '../lib.mjs';
 
 const ID = 'a1b2c3d4e5f6a1b2c3d4e5f6';
 
 test('only reading GET paths reach Docker', () => {
-  for (const ok of ['/version', '/info', '/containers/json?all=1', `/containers/${ID}/json`, `/containers/${ID}/logs?stdout=1&stderr=1&timestamps=1&tail=100&since=1700000000`, `/containers/${ID}/stats?stream=false`, '/events?since=1&until=2&filters=%7B%22type%22%3A%5B%22container%22%5D%7D']) {
-    assert.ok(allowedPath(ok), ok);
+  for (const ok of ['/version', '/info', '/containers/json?all=1', `/containers/${ID}/json`, `/containers/${ID}/logs?stdout=1&stderr=1&timestamps=1&tail=100&since=1700000000`, `/containers/${ID}/stats?stream=false`, '/images/json', '/system/df?type=image&type=build-cache', '/system/df?type=volume', '/events?since=1&until=2&filters=%7B%22type%22%3A%5B%22container%22%5D%7D']) {
+    assert.ok(allowedRequest('GET', ok), ok);
   }
-  for (const bad of [`/containers/${ID}/stop`, `/containers/${ID}/exec`, `/containers/${ID}/kill`, '/containers/create', `/containers/${ID}`, '/images/json', '/exec/abc/start', `/containers/${ID}/archive?path=/etc`, `/containers/../../info`, `/containers/${ID}/logs/../stop`, '/build', '/volumes', `/containers/${ID}/json?x=/stop`]) {
-    assert.ok(!allowedPath(bad), bad);
+  for (const bad of [`/containers/${ID}/stop`, `/containers/${ID}/exec`, `/containers/${ID}/kill`, '/containers/create', `/containers/${ID}`, '/images/get?names=x', '/exec/abc/start', `/containers/${ID}/archive?path=/etc`, `/containers/../../info`, `/containers/${ID}/logs/../stop`, '/build', '/volumes', `/containers/${ID}/json?x=/stop`]) {
+    for (const method of ['GET', 'POST', 'PUT', 'DELETE', 'HEAD']) for (const cleanup of [false, true]) assert.ok(!allowedRequest(method, bad, cleanup), `${method} ${bad}`);
   }
+});
+
+test('changing requests: only the build cache prune and removing one image, only when allowed', () => {
+  const prune = `/build/prune?all=true&filters=${encodeURIComponent('{"until":["168h"]}')}`;
+  const good = [['POST', prune], ['DELETE', '/images/shop:1.0'], ['DELETE', '/images/ghcr.io/acme/shop-web:26ff6db1'], ['DELETE', '/images/localhost:5000/shop:1'], ['DELETE', `/images/sha256:${'a'.repeat(64)}`]];
+  for (const [method, path] of good) {
+    assert.ok(allowedRequest(method, path, true), path);
+    assert.ok(!allowedRequest(method, path, false) && !allowedRequest(method, path) && !allowedRequest(method, path, 'true'), `${path} without permission`);
+  }
+  for (const [method, path] of [
+    ['DELETE', '/images/shop:1.0?force=true'], ['DELETE', '/images/../containers/abc'], ['DELETE', '/images/a/../../volumes/db'], ['DELETE', '/images/'], ['DELETE', '/images/a//b'], ['DELETE', '/images/%2e%2e/volumes/db'],
+    ['DELETE', '/volumes/db'], ['DELETE', `/containers/${ID}`], ['DELETE', '/networks/x'], ['POST', '/images/prune'], ['POST', '/volumes/prune'], ['POST', '/containers/prune'], ['POST', '/system/prune'], ['POST', '/build/prune'], ['POST', '/build/prune?all=true'],
+    ['POST', '/images/create?fromImage=x'], ['POST', '/build'], ['GET', prune], ['constructor', '/x'],
+  ]) assert.ok(!allowedRequest(method, path, true), `${method} ${path}`);
 });
 
 test('times: relative and ISO', () => {

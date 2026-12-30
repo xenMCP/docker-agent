@@ -52,7 +52,7 @@ try {
     return { r, t: r.content.map((x) => x.text).join('') };
   };
   const tools = (await c.listTools()).tools;
-  ok(tools.length === 6 && tools.every((t) => t.annotations?.readOnlyHint), 'six tools, all read-only');
+  ok(tools.length === 7 && tools.every((t) => t.annotations?.readOnlyHint), 'seven tools, all read-only');
 
   ok(JSON.parse((await call('docker_info')).t).docker, 'docker_info');
   const list = JSON.parse((await call('list_containers')).t);
