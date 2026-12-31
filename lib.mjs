@@ -1,8 +1,8 @@
 // Pure helpers of the Docker agent: what may be asked of Docker, who may call,
 // and how Docker's answers are cut down (no environment variables, ever).
 
-/** The only Docker API paths the agent sends, all GET. Everything else is refused before it leaves. */
-const ALLOWED = [
+/** The only Docker API paths the agent reads (GET). Everything else is refused before it leaves. */
+const READ = [
   /^\/version$/,
   /^\/info$/,
   /^\/containers\/json\?all=1$/,
@@ -10,10 +10,23 @@ const ALLOWED = [
   /^\/containers\/[A-Za-z0-9]{12,64}\/logs\?[A-Za-z0-9=&%._:-]*$/,
   /^\/containers\/[A-Za-z0-9]{12,64}\/stats\?stream=false$/,
   /^\/events\?[A-Za-z0-9=&%._:-]*$/,
+  /^\/images\/json$/,
+  /^\/system\/df\?type=(image&type=build-cache|container|volume)$/,
 ];
 
-export function allowedPath(path) {
-  return ALLOWED.some((re) => re.test(path));
+/**
+ * The only two requests that change something, sent only with XENMCP_CLEANUP=true: prune the build
+ * cache by last use, and remove one image by name or id. Never with force: Docker itself then
+ * refuses an image a container uses. Nothing for volumes, containers or networks.
+ */
+const CLEAN = {
+  POST: /^\/build\/prune\?all=true&filters=%7B%22until%22%3A%5B%22\d{1,5}h%22%5D%7D$/,
+  DELETE: /^\/images\/[A-Za-z0-9][A-Za-z0-9._:@-]*(\/[A-Za-z0-9][A-Za-z0-9._:@-]*)*$/,
+};
+
+export function allowedRequest(method, path, cleanup = false) {
+  if (method === 'GET') return READ.some((re) => re.test(path));
+  return cleanup === true && Object.hasOwn(CLEAN, method) && CLEAN[method].test(path);
 }
 
 /** "90s", "15m", "6h", "2d" or an ISO time → Unix seconds; null when empty. Throws on anything else. */
